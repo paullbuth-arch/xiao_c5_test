@@ -1,0 +1,18 @@
+# Build outputs
+Debug/
+Release/
+build/
+
+# CubeIDE metadata (regenerated on import)
+.settings/
+
+# Object files
+*.o
+*.d
+*.elf
+*.bin
+*.uf2
+*.map
+
+# IDE
+*.launch
