@@ -11,6 +11,8 @@ void test_imu(void);
 void test_adc(void);
 void test_pwm(void);
 void test_can(void);
+void test_can_master(void);
+void test_can_slave(void);
 void test_gpio(void);
 void test_battery(void);
 

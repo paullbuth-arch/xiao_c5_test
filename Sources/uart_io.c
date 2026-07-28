@@ -15,6 +15,8 @@ void uprintf(const char *fmt, ...)
     va_start(ap, fmt);
     int len = vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
+    if (len < 0) return;
+    if (len > (int)(sizeof(buf) - 1)) len = (int)(sizeof(buf) - 1);
     if (len > 0)
         HAL_UART_Transmit(&g_uart, (const uint8_t *)buf, (uint32_t)len, 1000);
 }

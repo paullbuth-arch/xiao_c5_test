@@ -26,6 +26,7 @@ void board_i2c_init(void);
 void board_adc_init(void);
 void board_tim_init(void);
 void board_fdcan_init(void);
+hal_status_t board_fdcan_set_mode(hal_fdcan_mode_t mode);
 
 void Error_Handler(void);
 

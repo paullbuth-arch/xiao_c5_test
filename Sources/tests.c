@@ -8,6 +8,7 @@
 #include <string.h>
 
 #define IMU_ADDR 0x6A
+#define IMU_OUT_TEMP_L 0x20   /* burst start: OUT_TEMP_L(0x20)..OUTZ_H_XL(0x2D) = 14 bytes */
 
 /* ================================================================== */
 /*  LED: PB12                                                         */
@@ -52,13 +53,16 @@ void test_i2c(void)
 {
     uprintln("[I2C] Scanning I2C2 (onboard)...");
     int found = 0;
+    int imu_found = 0;
     for (uint8_t a = 0x08; a < 0x78; a++) {
         if (HAL_I2C_MASTER_PollForSlaveReady(&g_i2c2, (uint32_t)(a << 1), 10) == HAL_OK) {
             uprintf("[I2C]   0x%02X%s\r\n", a, a == IMU_ADDR ? " (LSM6DS3)" : "");
             found++;
+            if (a == IMU_ADDR) imu_found = 1;
         }
     }
-    uprintf("[I2C] %s: %d device(s)\r\n", found ? "PASS" : "FAIL", found);
+    uprintf("[I2C] %d device(s) found\r\n", found);
+    uprintf("[I2C] IMU (0x%02X): %s\r\n", IMU_ADDR, imu_found ? "PASS" : "FAIL");
 }
 
 /* ================================================================== */
@@ -75,8 +79,29 @@ void test_imu(void)
     uprintf("[IMU] %s: 0x%02X\r\n", val == 0x6A ? "PASS" : "FAIL", val);
 
     if (val == 0x6A) {
+        /* Configure IMU: CTRL3_C — BDU=1, IF_INC=1 */
+        uint8_t ctrl3 = 0x44;
+        if (HAL_I2C_MASTER_MemWrite(&g_i2c2, IMU_ADDR << 1, 0x12, HAL_I2C_MEM_ADDR_8BIT,
+                                     &ctrl3, 1, 100) != HAL_OK) {
+            uprintln("[IMU] FAIL: CTRL3_C write error"); return;
+        }
+        /* CTRL1_XL — accel ODR=104Hz, FS=2g */
+        uint8_t ctrl1 = 0x40;
+        if (HAL_I2C_MASTER_MemWrite(&g_i2c2, IMU_ADDR << 1, 0x10, HAL_I2C_MEM_ADDR_8BIT,
+                                     &ctrl1, 1, 100) != HAL_OK) {
+            uprintln("[IMU] FAIL: CTRL1_XL write error"); return;
+        }
+        /* CTRL2_G — gyro ODR=104Hz, FS=245dps */
+        uint8_t ctrl2 = 0x40;
+        if (HAL_I2C_MASTER_MemWrite(&g_i2c2, IMU_ADDR << 1, 0x11, HAL_I2C_MEM_ADDR_8BIT,
+                                     &ctrl2, 1, 100) != HAL_OK) {
+            uprintln("[IMU] FAIL: CTRL2_G write error"); return;
+        }
+
+        HAL_Delay(100);  /* wait for sensor to stabilize */
+
         uint8_t data[14] = {0};
-        if (HAL_I2C_MASTER_MemRead(&g_i2c2, IMU_ADDR << 1, 0x22, HAL_I2C_MEM_ADDR_8BIT,
+        if (HAL_I2C_MASTER_MemRead(&g_i2c2, IMU_ADDR << 1, IMU_OUT_TEMP_L, HAL_I2C_MEM_ADDR_8BIT,
                                     data, 14, 200) == HAL_OK) {
             int16_t gx = (int16_t)(data[3] << 8 | data[2]);
             int16_t gy = (int16_t)(data[5] << 8 | data[4]);
@@ -87,7 +112,7 @@ void test_imu(void)
             uprintf("[IMU]   Gyro:  X=%d Y=%d Z=%d\r\n", gx, gy, gz);
             uprintf("[IMU]   Accel: X=%d Y=%d Z=%d\r\n", ax, ay, az);
             uprintf("[IMU]   Accel Z ~1g: %s\r\n",
-                    (az > 8000 && az < 24000) ? "PASS" : "WARN");
+                    (az > 8000 && az < 24000) ? "PASS" : "FAIL");
         } else {
             uprintln("[IMU] FAIL: data read error");
         }
@@ -100,9 +125,20 @@ void test_imu(void)
 void test_adc(void)
 {
     uprintln("[ADC] Reading CH0-CH4...");
-    if (HAL_ADC_Start(&g_adc) != HAL_OK) { uprintln("[ADC] FAIL: start"); return; }
+    int failures = 0;
+
+    /* Re-apply analog mode to PA0-PA4: test_gpio() may have left D0-D3
+       (PA0-PA3) as GPIO output, which would force those channels to ~0. */
+    HAL_RCC_GPIOA_EnableClock();
+    hal_gpio_config_t ag;
+    ag.mode = HAL_GPIO_MODE_ANALOG; ag.speed = HAL_GPIO_SPEED_FREQ_LOW;
+    ag.pull = HAL_GPIO_PULL_NO; ag.output_type = HAL_GPIO_OUTPUT_PUSHPULL;
+    ag.init_state = HAL_GPIO_PIN_RESET;
+    for (int i = 0; i <= 4; i++)
+        HAL_GPIO_Init(HAL_GPIOA, (uint32_t)(1UL << i), &ag);
 
     for (int ch = 0; ch < 5; ch++) {
+        /* Configure channel while ADC is idle */
         hal_adc_channel_config_t cc;
         memset(&cc, 0, sizeof(cc));
         cc.group = HAL_ADC_GROUP_REGULAR;
@@ -111,19 +147,37 @@ void test_adc(void)
         cc.input_mode = HAL_ADC_IN_SINGLE_ENDED;
 
         if (HAL_ADC_SetConfigChannel(&g_adc, (hal_adc_channel_t)ch, &cc) != HAL_OK) {
-            uprintf("[ADC]   CH%d: FAIL (cfg)\r\n", ch); continue;
+            uprintf("[ADC]   CH%d: FAIL (cfg)\r\n", ch); failures++; continue;
         }
-        HAL_ADC_REG_StartConv(&g_adc);
+
+        /* Start ADC, calibrate (first channel only), then convert */
+        if (HAL_ADC_Start(&g_adc) != HAL_OK) {
+            uprintf("[ADC]   CH%d: FAIL (start)\r\n", ch); failures++; continue;
+        }
+        if (ch == 0) {
+            if (HAL_ADC_Calibrate(&g_adc) != HAL_OK) {
+                uprintf("[ADC]   CH%d: FAIL (calibrate)\r\n", ch); failures++;
+                HAL_ADC_Stop(&g_adc); continue;
+            }
+        }
+        if (HAL_ADC_REG_StartConv(&g_adc) != HAL_OK) {
+            uprintf("[ADC]   CH%d: FAIL (start conv)\r\n", ch); failures++;
+            HAL_ADC_Stop(&g_adc); continue;
+        }
         if (HAL_ADC_REG_PollForConv(&g_adc, 100) == HAL_OK) {
             int32_t v = HAL_ADC_REG_ReadConversionData(&g_adc);
             uint32_t mv = ((uint32_t)v * 3300) / 4095;
             uprintf("[ADC]   CH%d (PA%d): %ld (%lu mV)\r\n", ch, ch, (long)v, (unsigned long)mv);
+            /* Saturated full-scale signals overrange / a misconfigured channel
+               (e.g. pin shorted to VDD). A near-0 reading is acceptable: a
+               floating input, or CH4 (PA4) with BAT_EN low reads ~0. */
+            if (v >= 4095) { uprintf("[ADC]   CH%d: FAIL (saturated)\r\n", ch); failures++; }
         } else {
-            uprintf("[ADC]   CH%d: timeout\r\n", ch);
+            uprintf("[ADC]   CH%d: FAIL (timeout)\r\n", ch); failures++;
         }
+        HAL_ADC_Stop(&g_adc);
     }
-    HAL_ADC_Stop(&g_adc);
-    uprintln("[ADC] PASS");
+    uprintf("[ADC] %s (%d failure(s))\r\n", failures ? "FAIL" : "PASS", failures);
 }
 
 /* ================================================================== */
@@ -148,6 +202,7 @@ void test_pwm(void)
 void test_can(void)
 {
     uprintln("[CAN] FDCAN2 internal loopback...");
+    uprintln("[CAN] NOTE: internal loopback only; external transceiver path not tested");
     if (HAL_FDCAN_Start(&g_fdcan) != HAL_OK) { uprintln("[CAN] FAIL: start"); return; }
 
     hal_fdcan_tx_header_t tx;
@@ -179,23 +234,133 @@ void test_can(void)
 }
 
 /* ================================================================== */
-/*  GPIO: toggle connector pins (skip UART/LED/I2C2)                   */
+/*  FDCAN2 two-board interconnect (master/slave ping-pong)            */
+/*  Wiring: board1 CANH--board2 CANH, CANL--CANL, GND--GND;          */
+/*  120 ohm at each end if the boards have no onboard termination.    */
+/*  Run `can_slave` on the OTHER board first, then `can_master` here. */
 /* ================================================================== */
-static const struct { hal_gpio_t port; uint32_t pin; const char *name; } gpio_pins[] = {
-    { HAL_GPIOA, HAL_GPIO_PIN_0, "D0/PA0" }, { HAL_GPIOA, HAL_GPIO_PIN_1, "D1/PA1" },
-    { HAL_GPIOA, HAL_GPIO_PIN_2, "D2/PA2" }, { HAL_GPIOA, HAL_GPIO_PIN_3, "D3/PA3" },
-    { HAL_GPIOA, HAL_GPIO_PIN_4, "D4/PA4" }, { HAL_GPIOA, HAL_GPIO_PIN_5, "D5/PA5" },
-    { HAL_GPIOA, HAL_GPIO_PIN_6, "D6/PA6" }, { HAL_GPIOA, HAL_GPIO_PIN_7, "D7/PA7" },
-    { HAL_GPIOA, HAL_GPIO_PIN_8, "D8/PA8" }, { HAL_GPIOB, HAL_GPIO_PIN_0, "D9/PB0" },
-    { HAL_GPIOB, HAL_GPIO_PIN_1, "D10/PB1"}, { HAL_GPIOB, HAL_GPIO_PIN_2, "D11/PB2"},
-    { HAL_GPIOB, HAL_GPIO_PIN_5, "D12/PB5"}, { HAL_GPIOB, HAL_GPIO_PIN_6, "D13/PB6"},
-    { HAL_GPIOB, HAL_GPIO_PIN_7, "D14/PB7"}, { HAL_GPIOB, HAL_GPIO_PIN_8, "D15/PB8"},
+#define CAN_PING_ID  0x200
+#define CAN_PONG_ID  0x201
+
+static int can_send_frame(uint32_t id, const uint8_t data[8])
+{
+    hal_fdcan_tx_header_t tx;
+    memset(&tx, 0, sizeof(tx));
+    tx.b.identifier = id;
+    tx.b.identifier_type = HAL_FDCAN_ID_STANDARD;
+    tx.b.frame_type = HAL_FDCAN_FRAME_DATA;
+    tx.b.data_length = HAL_FDCAN_DATA_LEN_CAN_FDCAN_8_BYTE;
+    tx.b.frame_format = HAL_FDCAN_HEADER_FRAME_FORMAT_CAN;
+    tx.b.bit_rate_switch = HAL_FDCAN_BIT_RATE_SWITCH_OFF;
+    tx.b.event_fifo_control = HAL_FDCAN_TX_EVENTS_FIFO_DISCARD;
+    return HAL_FDCAN_ReqTransmitMsgFromFIFOQ(&g_fdcan, &tx, data) == HAL_OK;
+}
+
+static int can_recv_frame(uint32_t expect_id, uint8_t out[8], uint32_t timeout_ms)
+{
+    uint32_t t0 = HAL_GetTick();
+    while ((uint32_t)(HAL_GetTick() - t0) < timeout_ms) {
+        hal_fdcan_rx_header_t rx;
+        uint8_t buf[8] = {0};
+        if (HAL_FDCAN_GetReceivedMessage(&g_fdcan, HAL_FDCAN_RX_FIFO_0, &rx, buf) == HAL_OK) {
+            if (rx.b.identifier == expect_id) {
+                if (out) memcpy(out, buf, 8);
+                return 1;
+            }
+            /* different id — discard and keep waiting */
+        }
+    }
+    return 0;
+}
+
+void test_can_master(void)
+{
+    uprintln("[CAN-M] two-board master: start can_slave on the other board first!");
+    if (board_fdcan_set_mode(HAL_FDCAN_MODE_NORMAL) != HAL_OK) {
+        uprintln("[CAN-M] FAIL: mode switch");
+        board_fdcan_set_mode(HAL_FDCAN_MODE_INTERNAL_LOOPBACK); return;
+    }
+    if (HAL_FDCAN_Start(&g_fdcan) != HAL_OK) {
+        uprintln("[CAN-M] FAIL: start");
+        board_fdcan_set_mode(HAL_FDCAN_MODE_INTERNAL_LOOPBACK); return;
+    }
+    HAL_Delay(200);
+    uint8_t ping[8] = {'P','I','N','G',0,0,0,0};
+    uint8_t rx[8] = {0};
+    int ok = 0;
+    uint32_t t0 = HAL_GetTick();
+    uprintln("[CAN-M] pinging for up to 10s, waiting for PONG...");
+    while (!ok && (uint32_t)(HAL_GetTick() - t0) < 10000) {
+        if (!can_send_frame(CAN_PING_ID, ping)) { uprintln("[CAN-M] FAIL: TX"); break; }
+        if (can_recv_frame(CAN_PONG_ID, rx, 1000)) {
+            uprintf("[CAN-M] got PONG: %c%c%c%c\r\n", rx[0], rx[1], rx[2], rx[3]);
+            ok = 1;
+        }
+    }
+    uprintf("[CAN-M] %s\r\n", ok ? "PASS" : "FAIL (no slave? run can_slave on the other board)");
+    HAL_FDCAN_Stop(&g_fdcan);
+    board_fdcan_set_mode(HAL_FDCAN_MODE_INTERNAL_LOOPBACK);
+}
+
+void test_can_slave(void)
+{
+    uprintln("[CAN-S] two-board slave: listening for PING, will reply PONG");
+    if (board_fdcan_set_mode(HAL_FDCAN_MODE_NORMAL) != HAL_OK) {
+        uprintln("[CAN-S] FAIL: mode switch");
+        board_fdcan_set_mode(HAL_FDCAN_MODE_INTERNAL_LOOPBACK); return;
+    }
+    if (HAL_FDCAN_Start(&g_fdcan) != HAL_OK) {
+        uprintln("[CAN-S] FAIL: start");
+        board_fdcan_set_mode(HAL_FDCAN_MODE_INTERNAL_LOOPBACK); return;
+    }
+    uint8_t pong[8] = {'P','O','N','G',0,0,0,0};
+    int replied = 0;
+    uint32_t t0 = HAL_GetTick();
+    uprintln("[CAN-S] listening for PING for up to 12s...");
+    while ((uint32_t)(HAL_GetTick() - t0) < 12000) {
+        uint8_t rx[8] = {0};
+        if (can_recv_frame(CAN_PING_ID, rx, 1000)) {
+            uprintf("[CAN-S] got PING: %c%c%c%c -> replying PONG\r\n", rx[0], rx[1], rx[2], rx[3]);
+            can_send_frame(CAN_PONG_ID, pong);
+            replied = 1;
+        }
+    }
+    uprintf("[CAN-S] %s\r\n", replied ? "PASS (replied to ping)" : "FAIL (no ping from master)");
+    HAL_FDCAN_Stop(&g_fdcan);
+    board_fdcan_set_mode(HAL_FDCAN_MODE_INTERNAL_LOOPBACK);
+}
+
+/* ================================================================== */
+/*  GPIO: toggle connector pins D0-D15                                */
+/*  NOTE: D4/D5 = I2C1, D6/D7 = USART1 (console), D11-D14 = FDCAN,   */
+/*        D15 = CAN standby. D6/D7 MUST be skipped — reconfiguring   */
+/*        the UART TX/RX pins as GPIO output kills the console and   */
+/*        leaves the command loop unable to receive input.           */
+/* ================================================================== */
+static const struct { hal_gpio_t port; uint32_t pin; const char *name; uint8_t skip; } gpio_pins[] = {
+    { HAL_GPIOA, HAL_GPIO_PIN_0,  "D0/PA0",   0 },   /* ADC */
+    { HAL_GPIOA, HAL_GPIO_PIN_1,  "D1/PA1",   0 },   /* ADC */
+    { HAL_GPIOA, HAL_GPIO_PIN_2,  "D2/PA2",   0 },   /* ADC */
+    { HAL_GPIOA, HAL_GPIO_PIN_3,  "D3/PA3",   0 },   /* ADC */
+    { HAL_GPIOB, HAL_GPIO_PIN_7,  "D4/PB7",   0 },   /* I2C1 SDA */
+    { HAL_GPIOB, HAL_GPIO_PIN_6,  "D5/PB6",   0 },   /* I2C1 SCL */
+    { HAL_GPIOA, HAL_GPIO_PIN_9,  "D6/PA9",   1 },   /* USART1 TX — console, skip */
+    { HAL_GPIOA, HAL_GPIO_PIN_10, "D7/PA10",  1 },   /* USART1 RX — console, skip */
+    { HAL_GPIOA, HAL_GPIO_PIN_15, "D8/PA15",  0 },   /* GPIO */
+    { HAL_GPIOB, HAL_GPIO_PIN_0,  "D9/PB0",   0 },   /* GPIO */
+    { HAL_GPIOB, HAL_GPIO_PIN_15, "D10/PB15", 0 },   /* GPIO */
+    { HAL_GPIOB, HAL_GPIO_PIN_8,  "D11/PB8",  0 },   /* FDCAN1 RX */
+    { HAL_GPIOB, HAL_GPIO_PIN_9,  "D12/PB9",  0 },   /* FDCAN1 TX */
+    { HAL_GPIOB, HAL_GPIO_PIN_5,  "D13/PB5",  0 },   /* FDCAN2 RX */
+    { HAL_GPIOB, HAL_GPIO_PIN_13, "D14/PB13", 0 },   /* FDCAN2 TX */
+    { HAL_GPIOB, HAL_GPIO_PIN_14, "D15/PB14", 0 },   /* CAN standby */
 };
 
 void test_gpio(void)
 {
     int n = sizeof(gpio_pins) / sizeof(gpio_pins[0]);
-    uprintf("[GPIO] Toggling %d pins...\r\n", n);
+    int skipped = 0;
+    uprintf("[GPIO] Toggling %d pins (console pins skipped)...\r\n", n);
     HAL_RCC_GPIOA_EnableClock();
     HAL_RCC_GPIOB_EnableClock();
     hal_gpio_config_t g;
@@ -203,13 +368,18 @@ void test_gpio(void)
     g.pull = HAL_GPIO_PULL_NO; g.output_type = HAL_GPIO_OUTPUT_PUSHPULL;
     g.init_state = HAL_GPIO_PIN_RESET;
     for (int i = 0; i < n; i++) {
+        if (gpio_pins[i].skip) {
+            uprintf("[GPIO]   %s SKIP (console/UART)\r\n", gpio_pins[i].name);
+            skipped++;
+            continue;
+        }
         HAL_GPIO_Init(gpio_pins[i].port, gpio_pins[i].pin, &g);
         HAL_GPIO_WritePin(gpio_pins[i].port, gpio_pins[i].pin, HAL_GPIO_PIN_SET);
         HAL_Delay(50);
         HAL_GPIO_WritePin(gpio_pins[i].port, gpio_pins[i].pin, HAL_GPIO_PIN_RESET);
         uprintf("[GPIO]   %s\r\n", gpio_pins[i].name);
     }
-    uprintln("[GPIO] PASS");
+    uprintf("[GPIO] PASS (%d skipped)\r\n", skipped);
 }
 
 /* ================================================================== */
@@ -227,17 +397,24 @@ void test_battery(void)
 
     HAL_Delay(100);  /* settle */
 
-    if (HAL_ADC_Start(&g_adc) != HAL_OK) { uprintln("[BAT] FAIL: adc start"); return; }
-
+    /* Configure channel while ADC is idle */
     hal_adc_channel_config_t cc;
     memset(&cc, 0, sizeof(cc));
     cc.group = HAL_ADC_GROUP_REGULAR;
     cc.sequencer_rank = 1;
     cc.sampling_time = HAL_ADC_SAMPLING_TIME_289CYCLES;
     cc.input_mode = HAL_ADC_IN_SINGLE_ENDED;
-    HAL_ADC_SetConfigChannel(&g_adc, HAL_ADC_CHANNEL_4, &cc);
+    if (HAL_ADC_SetConfigChannel(&g_adc, HAL_ADC_CHANNEL_4, &cc) != HAL_OK) {
+        uprintln("[BAT] FAIL: channel cfg"); return;
+    }
 
-    HAL_ADC_REG_StartConv(&g_adc);
+    if (HAL_ADC_Start(&g_adc) != HAL_OK) { uprintln("[BAT] FAIL: adc start"); return; }
+    if (HAL_ADC_Calibrate(&g_adc) != HAL_OK) {
+        uprintln("[BAT] FAIL: calibrate"); HAL_ADC_Stop(&g_adc); return;
+    }
+    if (HAL_ADC_REG_StartConv(&g_adc) != HAL_OK) {
+        uprintln("[BAT] FAIL: start conv"); HAL_ADC_Stop(&g_adc); return;
+    }
     if (HAL_ADC_REG_PollForConv(&g_adc, 100) == HAL_OK) {
         int32_t v = HAL_ADC_REG_ReadConversionData(&g_adc);
         uint32_t mv = ((uint32_t)v * 3300) / 4095;
@@ -258,6 +435,7 @@ void test_battery(void)
 void run_all_tests(void)
 {
     uprintln("\r\n======== Running All Tests ========\r\n");
+    uprintln("[NOTE] UART test requires PA9->PA10 jumper\r\n");
     test_led();
     test_i2c();
     test_imu();
@@ -266,6 +444,7 @@ void run_all_tests(void)
     test_pwm();
     test_can();
     test_gpio();
+    test_uart();
     uprintln("\r\n======== All Tests Done ========\r\n");
 }
 
@@ -281,7 +460,9 @@ void print_help(void)
     uprintln("  adc     - ADC CH0-CH4");
     uprintln("  battery - Battery PE2+PA4");
     uprintln("  pwm     - PWM PA8 1kHz 3s");
-    uprintln("  can     - FDCAN2 loopback");
+    uprintln("  can       - FDCAN2 internal loopback (one-board)");
+    uprintln("  can_master - two-board CAN master (ping/pong)");
+    uprintln("  can_slave  - two-board CAN slave (replies pong)");
     uprintln("  gpio    - Toggle GPIOs");
     uprintln("");
 }

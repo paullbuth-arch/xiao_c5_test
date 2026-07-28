@@ -41,6 +41,8 @@ int main(void)
         else if (strcmp(cmd, "battery") == 0) test_battery();
         else if (strcmp(cmd, "pwm")     == 0) test_pwm();
         else if (strcmp(cmd, "can")     == 0) test_can();
+        else if (strcmp(cmd, "can_master") == 0) test_can_master();
+        else if (strcmp(cmd, "can_slave") == 0) test_can_slave();
         else if (strcmp(cmd, "gpio")    == 0) test_gpio();
         else uprintf("? '%s'\r\n", cmd);
     }

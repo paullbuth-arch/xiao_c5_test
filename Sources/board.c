@@ -139,7 +139,8 @@ void board_adc_init(void)
     for (int i = 0; i <= 4; i++)
         HAL_GPIO_Init(HAL_GPIOA, (uint32_t)(1UL << i), &g);
 
-    HAL_ADC_Calibrate(&g_adc);
+    /* Note: HAL_ADC_Calibrate() is called in test_adc() after HAL_ADC_Start(),
+       per STM32C5 HAL 2.0 state machine requirements. */
 }
 
 /* ================================================================== */
@@ -176,15 +177,12 @@ void board_tim_init(void)
 }
 
 /* ================================================================== */
-/*  FDCAN2: PB13 TX=AF9, PB5 RX=AF9, internal loopback               */
+/*  FDCAN2: PB13 TX=AF9, PB5 RX=AF9, transceiver STB=PB14 (low=active)*/
+/*  Boots in INTERNAL_LOOPBACK for the one-board `can` self-test;    */
+/*  two-board tests (can_master/can_slave) switch to NORMAL at runtime. */
 /* ================================================================== */
-void board_fdcan_init(void)
+static hal_status_t fdcan_apply_mode(hal_fdcan_mode_t mode)
 {
-    HAL_RCC_FDCAN_EnableClock();
-    HAL_RCC_FDCAN_SetKernelClkSource(HAL_RCC_FDCAN_CLK_SRC_PSIS);
-
-    if (HAL_FDCAN_Init(&g_fdcan, HAL_FDCAN2) != HAL_OK) Error_Handler();
-
     hal_fdcan_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.nominal_bit_timing.nominal_prescaler = 18;
@@ -195,16 +193,26 @@ void board_fdcan_init(void)
     cfg.data_bit_timing.data_time_seg1 = 5;
     cfg.data_bit_timing.data_time_seg2 = 1;
     cfg.data_bit_timing.data_jump_width = 1;
-    cfg.mode = HAL_FDCAN_MODE_INTERNAL_LOOPBACK;
+    cfg.mode = mode;
     cfg.frame_format = HAL_FDCAN_FRAME_FORMAT_CLASSIC_CAN;
     cfg.auto_retransmission = HAL_FDCAN_AUTO_RETRANSMISSION_DISABLE;
     cfg.transmit_pause = HAL_FDCAN_TRANSMIT_PAUSE_DISABLE;
     cfg.protocol_exception = HAL_FDCAN_PROTOCOL_EXCEPTION_DISABLE;
     cfg.std_filters_nbr = 0; cfg.ext_filters_nbr = 0;
     cfg.tx_fifo_queue_mode = HAL_FDCAN_TX_MODE_FIFO;
-    if (HAL_FDCAN_SetConfig(&g_fdcan, &cfg) != HAL_OK) Error_Handler();
+    if (HAL_FDCAN_SetConfig(&g_fdcan, &cfg) != HAL_OK) return HAL_ERROR;
     HAL_FDCAN_SetClockDivider(&g_fdcan, HAL_FDCAN_CLOCK_DIV_1);
+    return HAL_OK;
+}
 
+/* Configure the FDCAN2 GPIOs: PB5 RX / PB13 TX = AF9, PB14 transceiver
+   standby = output low (active). Factored out so board_fdcan_set_mode()
+   can re-apply it — test_gpio() may have reconfigured these header pins
+   as plain GPIO outputs, which would leave two-board CAN without a
+   physical RX/TX path. GPIO writes are independent of the message-RAM
+   layout, so re-applying them is safe. */
+static void fdcan_config_gpio(void)
+{
     HAL_RCC_GPIOB_EnableClock();
     hal_gpio_config_t g;
     g.mode = HAL_GPIO_MODE_ALTERNATE; g.speed = HAL_GPIO_SPEED_FREQ_HIGH;
@@ -213,7 +221,38 @@ void board_fdcan_init(void)
     HAL_GPIO_Init(HAL_GPIOB, HAL_GPIO_PIN_5, &g);
     HAL_GPIO_Init(HAL_GPIOB, HAL_GPIO_PIN_13, &g);
 
+    /* Transceiver standby: PB14 low = normal (active) */
     g.mode = HAL_GPIO_MODE_OUTPUT; g.speed = HAL_GPIO_SPEED_FREQ_LOW;
     g.init_state = HAL_GPIO_PIN_RESET;
     HAL_GPIO_Init(HAL_GPIOB, HAL_GPIO_PIN_14, &g);
+}
+
+void board_fdcan_init(void)
+{
+    HAL_RCC_FDCAN_EnableClock();
+    HAL_RCC_FDCAN_SetKernelClkSource(HAL_RCC_FDCAN_CLK_SRC_PSIS);
+
+    if (HAL_FDCAN_Init(&g_fdcan, HAL_FDCAN2) != HAL_OK) Error_Handler();
+    if (fdcan_apply_mode(HAL_FDCAN_MODE_INTERNAL_LOOPBACK) != HAL_OK) Error_Handler();
+
+    fdcan_config_gpio();
+}
+
+/* Switch FDCAN2 operating mode at runtime by re-applying the config.
+   HAL_FDCAN_SetConfig enters init mode and reprograms mode / bit timing
+   / TX-FIFO-mode while PRESERVING the message-RAM layout (TXBC.TFQS, TBSA,
+   RXF0C, ...), so the TX/RX FIFOs stay usable.
+   Do NOT use HAL_FDCAN_DeInit here — it resets the message RAM and the TX
+   FIFO comes back reported as full, making HAL_FDCAN_ReqTransmitMsgFromFIFOQ
+   fail immediately ("FAIL: TX"). Only call this when the peripheral is not
+   started; the two-board tests Stop first.
+   The GPIO AF config (PB5/PB13) is re-applied here too: test_gpio() may have
+   repurposed those header pins as GPIO outputs, which would break two-board
+   CAN. GPIO writes are independent of the message-RAM layout. */
+hal_status_t board_fdcan_set_mode(hal_fdcan_mode_t mode)
+{
+    HAL_RCC_FDCAN_EnableClock();   /* idempotent; clock stays on after boot */
+    hal_status_t s = fdcan_apply_mode(mode);
+    fdcan_config_gpio();           /* restore AF9 on PB5/PB13 after test_gpio() */
+    return s;
 }
