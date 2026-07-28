@@ -1,5 +1,8 @@
 /**
  * @file    tests.h
+ *
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Seeed Technology Co., Ltd.
  */
 #ifndef TESTS_H
 #define TESTS_H
@@ -17,6 +20,7 @@ void test_gpio(void);
 void test_battery(void);
 
 void run_all_tests(void);
+void run_boot_selfcheck(void);
 void print_help(void);
 
 #endif

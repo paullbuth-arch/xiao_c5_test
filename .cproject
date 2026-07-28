@@ -14,7 +14,7 @@
 				</extensions>
 			</storageModule>
 			<storageModule moduleId="com.st.stm32cube.ide.cmake.cmakeTarget">
-				<src>Z:\micropython\xiao_c5_test</src>
+				<src>.</src>
 				<build>Debug</build>
 				<generator>Ninja</generator>
 				<cmake_build_type>Debug</cmake_build_type>
@@ -81,7 +81,7 @@
 			<storageModule moduleId="com.st.stm32cube.ide.cmake.cmakeTarget">
 				<src>.</src>
 				<build>Release</build>
-				<generator>Unix Makefiles</generator>
+				<generator>Ninja</generator>
 				<cmake_build_type>Release</cmake_build_type>
 				<cmake_export_compile_commands/>
 				<cmake_toolchain_file>cubeide-gcc.cmake</cmake_toolchain_file>

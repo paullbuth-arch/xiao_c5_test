@@ -3,6 +3,12 @@
 ##############################################################################
 cmake_minimum_required(VERSION 3.20)
 
+# Optimization per build type: prefer size (-Os) for Release, the
+# debug-friendly -Og for Debug. These seed the CMake cache on first
+# configure (clear the build dir to change them).
+set(CMAKE_C_FLAGS_RELEASE_INIT "-Os -DNDEBUG")
+set(CMAKE_C_FLAGS_DEBUG_INIT   "-Og -g3")
+
 set(PROJECT_NAME "xiao_c5_test")
 
 set(CUBE_REPO "${CMAKE_CURRENT_SOURCE_DIR}/../_stm32cubec5")

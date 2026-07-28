@@ -1,6 +1,9 @@
 /**
  * @file    tests.c
  * @brief   XIAO-C5 peripheral tests — all tests in one file.
+ *
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Seeed Technology Co., Ltd.
  */
 #include "board.h"
 #include "uart_io.h"
@@ -384,6 +387,9 @@ void test_gpio(void)
 
 /* ================================================================== */
 /*  Battery: PE2 enable + PA4/ADC CH4 sense                            */
+/*  NOTE: Vbat is reported as raw_mV * 2, assuming a 1:1 divider       */
+/*  (R-top == R-bottom). Confirm the ratio against the XIAO-C5         */
+/*  schematic before trusting the absolute Vbat value.                 */
 /* ================================================================== */
 void test_battery(void)
 {
@@ -448,6 +454,28 @@ void run_all_tests(void)
     uprintln("\r\n======== All Tests Done ========\r\n");
 }
 
+/* ================================================================== */
+/*  Boot self-check: NON-INVASIVE only.                               */
+/*  Runs on every power-on. Deliberately does NOT drive header GPIO,  */
+/*  the IMU heater (PA8/PWM), CAN TX, the battery enable (PE2), or    */
+/*  UART loopback - those need an explicit 'all' (see the warning it  */
+/*  prints) so a customer with external hardware attached stays safe. */
+/* ================================================================== */
+void run_boot_selfcheck(void)
+{
+    uprintln("\r\n======== Boot Self-Check (non-invasive) ========\r\n");
+    test_led();
+    test_i2c();
+    test_imu();
+    test_adc();
+    uprintln("\r\n======== Boot Self-Check Done ========\r\n");
+    uprintln("[NOTE] Type 'all' to run the FULL test set.");
+    uprintln("[NOTE] WARNING: 'all' drives header pins D0-D15, the IMU");
+    uprintln("[NOTE] heater (PA8), CAN TX, and the battery enable (PE2).");
+    uprintln("[NOTE] Disconnect external hardware from the header first.");
+    uprintln("[NOTE] Type 'help' for the command list.\r\n");
+}
+
 void print_help(void)
 {
     uprintln("\r\nXIAO-C5 Test Commands:");
@@ -464,5 +492,9 @@ void print_help(void)
     uprintln("  can_master - two-board CAN master (ping/pong)");
     uprintln("  can_slave  - two-board CAN slave (replies pong)");
     uprintln("  gpio    - Toggle GPIOs");
+    uprintln("");
+    uprintln("NOTE: 'all'/'pwm'/'can_master'/'gpio' drive external pins -");
+    uprintln("      disconnect external hardware first. On power-on only a");
+    uprintln("      non-invasive self-check runs.");
     uprintln("");
 }

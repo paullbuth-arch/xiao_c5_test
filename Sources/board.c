@@ -1,13 +1,15 @@
 /**
  * @file    board.c
  * @brief   XIAO-C5 board peripheral initialization.
+ *
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Seeed Technology Co., Ltd.
  */
 #include "board.h"
 
 /* --- Global peripheral handles --- */
 hal_uart_handle_t  g_uart;
 hal_i2c_handle_t   g_i2c2;
-hal_i2c_handle_t   g_i2c1;
 hal_adc_handle_t   g_adc;
 hal_tim_handle_t   g_tim;
 hal_fdcan_handle_t g_fdcan;

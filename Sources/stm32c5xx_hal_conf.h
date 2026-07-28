@@ -76,8 +76,12 @@ extern "C" {
 /**
   * @brief Run time parameter check activation
   */
+#ifndef USE_HAL_CHECK_PARAM
 #define USE_HAL_CHECK_PARAM                     0U
+#endif
+#ifndef USE_HAL_SECURE_CHECK_PARAM
 #define USE_HAL_SECURE_CHECK_PARAM              0U
+#endif
 /**
   * @}
   */

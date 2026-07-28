@@ -1,6 +1,9 @@
 /**
  * @file    stm32_external_env.h
  * @brief   Board-specific external oscillator values for XIAO-C5.
+ *
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Seeed Technology Co., Ltd.
  */
 #ifndef STM32_EXTERNAL_ENV_H
 #define STM32_EXTERNAL_ENV_H
